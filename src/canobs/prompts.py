@@ -11,7 +11,7 @@ REFORMATTED = "reformatted"  # key of the default Note type
 
 @dataclass
 class NoteType:
-    key: str  # fixed key, also the Note's file suffix: <note>-<key>.md
+    key: str  # fixed key; create uses REFORMATTED
     name: str
     prompt: str
     model: str | None = None  # overrides Prompts.model for this Note type

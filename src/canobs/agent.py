@@ -1,9 +1,11 @@
-"""Have Claude Code write a Note of one Note type in the background.
+"""Have Claude Code write a Note from a Source in the background.
 
 `spawn()` detaches a worker (`python -m canobs.agent ...`) so the CLI returns
-immediately. The worker runs `claude -p` with no tools, no MCP servers and no
-settings/CLAUDE.md, so the note content is pure input and can't make the agent
-touch or reveal anything; canobs writes the result.
+immediately. The worker's input is a Source, not a note file: the Source's
+markdown reaches it in a temporary file outside the notes folder, which it
+deletes once read. It runs `claude -p` with no tools, no MCP servers and no
+settings/CLAUDE.md, so the Source is pure input and can't make the agent
+touch or reveal anything. canobs, not Claude, writes the Note.
 
 Set `SYNC = True` (tests do) to run the worker in this process and wait for
 it, instead of detaching it. It is not a user-facing option.
@@ -12,6 +14,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import obsidian, prompts, windows
@@ -21,8 +25,12 @@ TIMEOUT = 600
 SYNC = False  # run the worker in-process and synchronously (for tests)
 
 
-def output_path(note: Path, suffix: str) -> Path:
-    return note.with_name(f"{note.stem}-{suffix}.md")
+@dataclass
+class Source:
+    """What the worker needs of a Source: its markdown, cleaned title and Canvas URL."""
+    markdown: str
+    title: str
+    url: str
 
 
 def _claude() -> str | None:
@@ -44,28 +52,24 @@ else:
     _NO_WINDOW = {}
 
 
-def spawn(note: Path, out: Path, label: str, prompt: str, open_result: bool,
+def spawn(source: Source, out: Path, prompt: str, open_note: bool,
           model: str | None = None) -> None:
-    """Start the worker detached from this terminal (or run it now if SYNC)."""
+    """Have the worker write `source`'s Note to `out`, detached from this
+    terminal (or now, in this process, if SYNC)."""
+    fd, tmp = tempfile.mkstemp(prefix="canobs-source-", suffix=".md")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(source.markdown)
+    args = [tmp, source.title, source.url, str(out), prompt, "1" if open_note else "0", model or ""]
     if SYNC:
-        _run(note, out, label, prompt, open_result, model)
+        _work(args)
         return
     LOG.parent.mkdir(parents=True, exist_ok=True)
     log = open(LOG, "a", encoding="utf-8")
     subprocess.Popen(
-        [sys.executable, "-m", "canobs.agent", str(note), str(out), label, prompt,
-         "1" if open_result else "0", model or ""],
+        [sys.executable, "-m", "canobs.agent", *args],
         stdin=subprocess.DEVNULL, stdout=log, stderr=log,
         **_DETACH,
     )
-
-
-def _title(note: Path) -> str:
-    """The note's '# heading', falling back to its filename."""
-    for line in note.read_text(encoding="utf-8").splitlines():
-        if line.startswith("# "):
-            return line[2:].strip()
-    return note.stem
 
 
 # A toast via Windows PowerShell's WinRT API. Shown under PowerShell's app ID,
@@ -114,15 +118,26 @@ def _claude_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
 
 
-def _run(note: Path, out: Path, label: str, prompt: str, open_result: bool,
-         model: str | None) -> None:
+def _work(args: list[str]) -> None:
+    """The worker's entry point: read the Source from its temp file, delete
+    that file, then write the Note."""
+    tmp, title, url, out, prompt, open_flag, model = args
+    try:
+        markdown = Path(tmp).read_text(encoding="utf-8")
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    _run(Source(markdown, title, url), Path(out), prompt, open_flag == "1", model or None)
+
+
+def _run(source: Source, out: Path, prompt: str, open_note: bool, model: str | None) -> None:
     try:
         system = prompts.load().system
     except prompts.PromptsError as e:
         print(e, file=sys.stderr)
         _notify("canobs: bad prompts file", str(e), "critical")
         return
-    message = f"{prompt}\n\n<note>\n{note.read_text(encoding='utf-8')}\n</note>"
+    message = (f"{prompt}\n\n<source_material>\n# {source.title}\n\n"
+               f"{source.markdown.strip()}\n</source_material>")
     try:
         r = subprocess.run(
             [_claude() or "claude", "-p",
@@ -133,25 +148,32 @@ def _run(note: Path, out: Path, label: str, prompt: str, open_result: bool,
              "--no-session-persistence",
              "--system-prompt", system],
             input=message, capture_output=True, text=True, encoding="utf-8",
-            timeout=TIMEOUT, cwd=note.parent, env=_claude_env(), **_NO_WINDOW,
+            timeout=TIMEOUT, cwd=tempfile.gettempdir(), env=_claude_env(), **_NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
-        _notify("canobs: Claude timed out", note.stem, "critical")
+        print(f"claude timed out after {TIMEOUT}s for {out}", file=sys.stderr)
+        _notify("canobs: Claude timed out", out.name, "critical")
         return
 
     body = r.stdout.strip()
     if r.returncode != 0 or not body:
-        print(f"claude failed ({r.returncode}) for {note}:\n{r.stderr}", file=sys.stderr)
-        _notify("canobs: Claude failed", f"{note.stem}\nSee {LOG}", "critical")
+        print(f"claude failed ({r.returncode}) for {out}:\n{r.stderr}", file=sys.stderr)
+        _notify("canobs: Claude failed", f"{out.name}\nSee {LOG}", "critical")
         return
 
-    out.write_text(f"# {_title(note)} – {label}\n\n_Source: [[{note.stem}]]_\n\n{body}\n",
-                   encoding="utf-8")
-    _notify(f"{label} ready", out.name)
-    if open_result:
+    # A parallel run may have written this Note while Claude was working;
+    # open with "x" so it is never overwritten.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(out, "x", encoding="utf-8") as f:
+            f.write(f"# {source.title}\n\n_Source: {source.url}_\n\n{body}\n")
+    except FileExistsError:
+        print(f"{out} appeared while Claude was writing it; left it as it is", file=sys.stderr)
+        return
+    _notify("Note ready", out.name)
+    if open_note:
         obsidian.open_note(out, focus=False, new_tab=True)
 
 
 if __name__ == "__main__":
-    note, out, label, prompt, open_flag, model = sys.argv[1:7]
-    _run(Path(note), Path(out), label, prompt, open_flag == "1", model or None)
+    _work(sys.argv[1:8])

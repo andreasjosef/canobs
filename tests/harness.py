@@ -194,6 +194,9 @@ config = json.loads((here / "config.json").read_text(encoding="utf-8"))
 stdin = sys.stdin.read()
 with open(here / "calls.jsonl", "a", encoding="utf-8") as log:
     log.write(json.dumps({{"argv": sys.argv[1:], "stdin": stdin}}) + "\\n")
+for path, text in config.get("meanwhile", {{}}).items():
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(text, encoding="utf-8")
 if config["exit"]:
     sys.stderr.write(config["stderr"])
     sys.exit(config["exit"])
@@ -205,8 +208,9 @@ class FakeClaude:
     """A fake `claude` executable, the only thing on PATH.
 
     It prints `body` and exits 0, or after `fail()` prints to stderr and exits
-    non-zero. `remove()` takes it off PATH, as on a machine without Claude
-    Code. `calls` lists each run as {"argv": [...], "stdin": "..."}.
+    non-zero. `meanwhile(path, text)` makes it also write a file while it
+    runs, as a parallel canobs run would. `remove()` takes it off PATH, as on
+    a machine without Claude Code. `calls` lists each run as {"argv": [...], "stdin": "..."}.
     """
 
     BODY = "## Reformatted\n\nFake Claude body.\n"
@@ -219,6 +223,7 @@ class FakeClaude:
         self.script = self.bin / "claude"
         self.script.write_text(FAKE_CLAUDE.format(python=sys.executable), encoding="utf-8")
         self.script.chmod(0o755)
+        self._config = {}
         self.reply(self.BODY)
 
     def install(self, monkeypatch) -> None:
@@ -226,13 +231,17 @@ class FakeClaude:
         monkeypatch.setenv("PATH", str(self.bin))
 
     def _configure(self, **config) -> None:
-        (self.bin / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        self._config.update(config)
+        (self.bin / "config.json").write_text(json.dumps(self._config), encoding="utf-8")
 
     def reply(self, body: str) -> None:
         self._configure(body=body, exit=0, stderr="")
 
     def fail(self, code: int = 1, stderr: str = "fake claude failed\n") -> None:
         self._configure(body="", exit=code, stderr=stderr)
+
+    def meanwhile(self, path: Path, text: str) -> None:
+        self._configure(meanwhile={**self._config.get("meanwhile", {}), str(path): text})
 
     def remove(self) -> None:
         self._monkeypatch.setenv("PATH", str(self.empty))
