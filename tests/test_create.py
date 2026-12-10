@@ -1,15 +1,25 @@
-"""`canobs create` end to end: one picked Source becomes its reformatted Note."""
+"""`canobs create` end to end: each picked Source becomes its reformatted Note."""
 import tempfile
 
-from harness import COURSE_URL, FakeClaude
+from harness import COURSE_URL, Again, FakeClaude
 
 NOTE = (
     f"# M10 snabb\n\n_Source: {COURSE_URL}/modules/items/101_\n\n{FakeClaude.BODY}"
 )
 
 
-def answer_create(canobs, source="M10 snabb"):
-    canobs.menus.answers.update({"Module": "Vecka 10", "Sources": source})
+UPPGIFT_NOTE = (
+    f"# M10 Uppgift\n\n_Source: {COURSE_URL}/modules/items/104_\n\n{FakeClaude.BODY}"
+)
+
+
+def answer_create(canobs, *sources):
+    """Pick module "Vecka 10" and tick these Sources (default: "M10 snabb")."""
+    canobs.menus.answers.update({"Module": "Vecka 10", "Sources": list(sources or ["M10 snabb"])})
+
+
+def answer_both(canobs):
+    answer_create(canobs, "M10 snabb", "M10 Uppgift")
 
 
 def test_one_source_becomes_its_note_named_after_it(canobs):
@@ -169,7 +179,7 @@ def test_no_open_keeps_the_note_from_opening(canobs):
 
 
 def test_source_menu_groups_sources_under_sub_headers_and_hides_other_items(canobs):
-    answer_create(canobs, source="M10 Uppgift")
+    answer_create(canobs, "M10 Uppgift")
 
     canobs.run("create")
 
@@ -205,7 +215,7 @@ def test_model_settings_apply_top_level_and_per_note_type(canobs):
     canobs.run("create", "--no-open")
 
     canobs.use_prompts(prompts_file.format(top='model = "haiku"', own='model = "opus"'))
-    answer_create(canobs, source="M10 Uppgift")
+    answer_create(canobs, "M10 Uppgift")
     canobs.run("create", "--no-open")
 
     models = [c["argv"][c["argv"].index("--model") + 1] for c in canobs.claude.calls]
@@ -229,3 +239,125 @@ def test_missing_reformatted_note_type_stops_with_a_red_message_naming_the_promp
     assert str(path) in line and "reformatted" in line
     assert canobs.canvas.calls == []
     assert canobs.files() == []
+
+
+# Several Sources in one run (#4)
+
+def test_two_sources_become_two_notes_in_menu_order(canobs):
+    answer_create(canobs, "M10 Uppgift", "M10 snabb")  # ticked out of menu order
+
+    result = canobs.run("create")
+
+    assert result.code == 0
+    assert canobs.files() == ["m10-snabb.md", "m10-uppgift.md"]
+    assert canobs.read("m10-snabb.md") == NOTE
+    assert canobs.read("m10-uppgift.md") == UPPGIFT_NOTE
+    writing = [t for t, _ in result.lines if "Claude is writing" in t]
+    assert len(writing) == 2
+    assert "m10-snabb.md" in writing[0] and "m10-uppgift.md" in writing[1]
+    assert canobs.menus.asked == ["Module", "Sources"]
+    assert canobs.opened == [(canobs.notes / "m10-snabb.md", False, True),
+                             (canobs.notes / "m10-uppgift.md", False, True)]
+    assert "every picked Source was skipped" not in result.text
+
+
+def test_running_the_same_pick_again_skips_both_and_says_so(canobs):
+    answer_both(canobs)
+    canobs.run("create")
+    before = {name: canobs.read(name) for name in canobs.files()}
+
+    result = canobs.run("create")
+
+    assert result.code == 0
+    assert "Skipped m10-snabb.md" in result.text
+    assert "Skipped m10-uppgift.md" in result.text
+    assert "Claude is writing" not in result.text
+    assert "every picked Source was skipped" in result.text
+    assert {name: canobs.read(name) for name in canobs.files()} == before
+    assert len(canobs.claude.calls) == 2
+
+
+def test_a_source_with_a_note_is_skipped_and_the_other_is_made(canobs):
+    canobs.notes.mkdir()
+    (canobs.notes / "m10-snabb.md").write_text("My own Note.\n", encoding="utf-8")
+    answer_both(canobs)
+
+    result = canobs.run("create")
+
+    assert result.code == 0
+    assert "Skipped m10-snabb.md" in result.text
+    assert "Claude is writing m10-uppgift.md" in result.text
+    assert "every picked Source was skipped" not in result.text
+    assert canobs.read("m10-snabb.md") == "My own Note.\n"
+    assert canobs.read("m10-uppgift.md") == UPPGIFT_NOTE
+    assert ("item_html", 585, 101) not in canobs.canvas.calls
+
+
+def test_two_sources_with_the_same_slug_the_second_is_skipped(canobs):
+    canobs.canvas.items[10].append(
+        {"id": 106, "type": "Page", "title": "M10: snabb!", "page_url": "m10-snabb-2",
+         "html_url": f"{COURSE_URL}/modules/items/106"})
+    canobs.canvas.html[106] = "<p>En annan sida.</p>"
+    answer_create(canobs, "M10 snabb", "M10: snabb!")
+
+    result = canobs.run("create")
+
+    assert result.code == 0
+    assert canobs.files() == ["m10-snabb.md"]
+    assert canobs.read("m10-snabb.md") == NOTE  # the first Source's Note
+    assert "Claude is writing m10-snabb.md" in result.text
+    assert "Skipped m10-snabb.md: an earlier Source in this run" in result.text
+    assert len(canobs.claude.calls) == 1
+    assert ("item_html", 585, 106) not in canobs.canvas.calls
+
+
+def test_a_title_with_an_empty_slug_names_the_note_from_the_module_item_id(canobs):
+    canobs.canvas.items[10].append(
+        {"id": 107, "type": "Page", "title": "🚀 📝", "page_url": "emoji",
+         "html_url": f"{COURSE_URL}/modules/items/107"})
+    canobs.canvas.html[107] = "<p>Bara emoji i titeln.</p>"
+    answer_create(canobs, "🚀 📝")  # the menu shows the raw title, not a blank line
+
+    result = canobs.run("create")
+
+    assert result.code == 0
+    assert canobs.files() == ["item-107.md"]
+    assert canobs.read("item-107.md").startswith(
+        f"# 🚀 📝\n\n_Source: {COURSE_URL}/modules/items/107_\n\n")
+    assert "Claude is writing item-107.md" in result.text
+
+
+def test_an_empty_selection_is_refused_with_a_hint(canobs):
+    canobs.menus.answers.update({"Module": "Vecka 10", "Sources": Again([[], ["M10 snabb"]])})
+
+    result = canobs.run("create")
+
+    assert result.code == 0
+    assert canobs.menus.refused == ["Select at least one Source with Space."]
+    assert canobs.files() == ["m10-snabb.md"]
+
+
+def test_canvas_error_on_a_later_source_is_one_red_line_and_starts_no_note_for_it(canobs):
+    canobs.canvas.fail(104, "Not found on Canvas (404): /assignments/42")
+    answer_both(canobs)
+
+    result = canobs.run("create")
+
+    assert result.code == 1
+    assert result.red == ["✗ Not found on Canvas (404): /assignments/42"]
+    assert canobs.files() == ["m10-snabb.md"]  # handed to Claude before the error
+    assert len(canobs.claude.calls) == 1
+    assert "Claude is writing m10-uppgift.md" not in result.text
+
+
+def test_canvas_error_on_the_first_source_stops_the_run_before_any_note(canobs):
+    canobs.canvas.fail(101, "Not found on Canvas (404): /pages/m10-snabb")
+    answer_both(canobs)
+
+    result = canobs.run("create")
+
+    assert result.code == 1
+    assert result.red == ["✗ Not found on Canvas (404): /pages/m10-snabb"]
+    assert canobs.files() == []
+    assert canobs.claude.calls == []
+    assert ("item_html", 585, 104) not in canobs.canvas.calls

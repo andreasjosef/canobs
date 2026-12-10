@@ -74,6 +74,11 @@ def select(message: str, choices: list):
     ))
 
 
+def source_title(item: dict) -> str:
+    """A Source's cleaned title, or its raw title if cleaning leaves nothing."""
+    return clean(item["title"]) or item["title"].strip()
+
+
 def source_choices(items: list) -> list:
     """Sources (Pages/Assignments), grouped under the SubHeader they sit beneath."""
     choices, header = [], None
@@ -84,12 +89,27 @@ def source_choices(items: list) -> list:
             if header:
                 choices.append(Separator(f"── {header}"))
                 header = None
-            choices.append(Choice(clean(item["title"]), value=item))
+            choices.append(Choice(source_title(item), value=item))
     return choices
 
 
-def select_source() -> dict:
-    """Pick a module, then a Source within it."""
+def checkbox(message: str, choices: list, required: str) -> list:
+    """A checkbox menu; confirming with nothing selected shows `required`."""
+    return answer(questionary.checkbox(
+        message,
+        choices=choices,
+        style=STYLE,
+        qmark="›",
+        pointer="❯",
+        use_search_filter=True,
+        use_jk_keys=False,
+        instruction="(Space to select, Enter to confirm, type to search)",
+        validate=lambda picked: True if picked else required,
+    ))
+
+
+def select_sources() -> list[dict]:
+    """Pick a module, then one or more Sources within it, in menu order."""
     say("Fetching modules…")
     mods = canvas.modules(COURSE_ID)
     mod = select("Module", [Choice(clean_module(m["name"]), value=m) for m in mods])
@@ -99,7 +119,9 @@ def select_source() -> dict:
     if not choices:
         say("No pages or assignments in that module.", "fg:#f7768e")
         sys.exit(1)
-    return select("Sources", choices)
+    picked = checkbox("Sources", choices, "Select at least one Source with Space.")
+    order = [c.value["id"] for c in choices if not isinstance(c, Separator)]
+    return sorted(picked, key=lambda item: order.index(item["id"]))
 
 
 def load_prompts() -> prompts.Prompts:
@@ -131,37 +153,50 @@ def require_claude() -> None:
 
 
 def note_path(notes_dir: Path, item: dict) -> Path:
-    """Where the Note made from this Source goes: named after the Source."""
-    return notes_dir / f"{slugify(clean(item['title']))}.md"
+    """Where the Note made from this Source goes: named after the Source, or
+    after its Module item id if the title gives no filename (only emoji, say)."""
+    name = slugify(clean(item["title"])) or f"item-{item['id']}"
+    return notes_dir / f"{name}.md"
 
 
 def create(notes_dir: Path, open_note: bool = True) -> None:
-    """Turn a picked Source into its reformatted Note, written by Claude in
-    the background."""
+    """Turn each picked Source into its reformatted Note, written by Claude in
+    the background. A Canvas error stops the run at the failing Source, before
+    its Note is started; Notes already handed to Claude go ahead."""
     # Stop before any menu or Canvas call if Claude Code or the reformatted
     # Note type is missing.
     require_claude()
     settings = load_prompts()
     note_type = require_note_type(settings, prompts.REFORMATTED)
 
-    item = select_source()
-    path = note_path(notes_dir, item)
-    if path.exists():
-        say(f"↷ Skipped {path.name}: that Note already exists.", "fg:#e0af68")
-        return
+    taken: set[Path] = set()  # Note paths claimed earlier in this run
+    for item in select_sources():
+        path = note_path(notes_dir, item)
+        # Checked first: Claude may not have written the earlier Note yet.
+        if path in taken:
+            say(f"↷ Skipped {path.name}: an earlier Source in this run has that name.",
+                "fg:#e0af68")
+            continue
+        if path.exists():
+            say(f"↷ Skipped {path.name}: that Note already exists.", "fg:#e0af68")
+            continue
 
-    title = clean(item["title"])
-    markdown = to_markdown(canvas.item_html(COURSE_ID, item))
-    agent.spawn(agent.Source(markdown, title, item["html_url"]), path,
-                note_type.prompt, open_note, settings.model_for(note_type))
-    say(f"⠿ Claude is writing {path.name} in the background. You'll get a notification.",
-        "fg:#7aa2f7")
+        title = source_title(item)
+        markdown = to_markdown(canvas.item_html(COURSE_ID, item))
+        agent.spawn(agent.Source(markdown, title, item["html_url"]), path,
+                    note_type.prompt, open_note, settings.model_for(note_type))
+        taken.add(path)
+        say(f"⠿ Claude is writing {path.name} in the background. You'll get a notification.",
+            "fg:#7aa2f7")
+
+    if not taken:
+        say("Nothing to do: every picked Source was skipped.", "fg:#e0af68")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="canobs", description="Canvas Sources to Obsidian Notes.")
     sub = parser.add_subparsers(dest="cmd")
-    p = sub.add_parser("create", help="turn a Canvas page or assignment into a Note (default)")
+    p = sub.add_parser("create", help="turn Canvas pages and assignments into Notes (default)")
     p.add_argument("--no-open", action="store_true", help="don't open Notes in Obsidian")
     p.add_argument("--dir", metavar="PATH",
                    help="notes folder (default: NOTES_DIR in .env, else ~/notes/chas)")
