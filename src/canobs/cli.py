@@ -12,7 +12,7 @@ from .convert import to_markdown
 
 COURSE_ID = 585
 
-RESOURCE_TYPES = ("Page", "Assignment")
+SOURCE_TYPES = ("Page", "Assignment")  # the Module item types a Note can be made from
 
 STYLE = Style([
     ("qmark", "fg:#7aa2f7 bold"),
@@ -74,13 +74,13 @@ def select(message: str, choices: list):
     ))
 
 
-def resource_choices(items: list) -> list:
-    """Pages/Assignments, grouped under the SubHeader they sit beneath."""
+def source_choices(items: list) -> list:
+    """Sources (Pages/Assignments), grouped under the SubHeader they sit beneath."""
     choices, header = [], None
     for item in items:
         if item["type"] == "SubHeader":
             header = clean(item["title"])
-        elif item["type"] in RESOURCE_TYPES:
+        elif item["type"] in SOURCE_TYPES:
             if header:
                 choices.append(Separator(f"── {header}"))
                 header = None
@@ -88,46 +88,62 @@ def resource_choices(items: list) -> list:
     return choices
 
 
-def select_resource() -> dict:
-    """Pick a module, then a Page/Assignment within it."""
+def select_source() -> dict:
+    """Pick a module, then a Source within it."""
     say("Fetching modules…")
     mods = canvas.modules(COURSE_ID)
     mod = select("Module", [Choice(clean_module(m["name"]), value=m) for m in mods])
 
     say("Fetching module items…")
-    choices = resource_choices(canvas.module_items(COURSE_ID, mod["id"]))
+    choices = source_choices(canvas.module_items(COURSE_ID, mod["id"]))
     if not choices:
         say("No pages or assignments in that module.", "fg:#f7768e")
         sys.exit(1)
-    return select("Resource", choices)
+    return select("Sources", choices)
+
+
+def load_prompts() -> prompts.Prompts:
+    """The prompts file; a bad one stops canobs with a red message."""
+    try:
+        return prompts.load()
+    except prompts.PromptsError as e:
+        say(str(e), "fg:#f7768e")
+        sys.exit(1)
+
+
+def require_note_type(config: prompts.Prompts, key: str) -> prompts.NoteType:
+    """The Note type with this key; a missing one stops canobs with a red
+    message naming the prompts file."""
+    try:
+        return config.note_type(key)
+    except prompts.PromptsError as e:
+        say(str(e), "fg:#f7768e")
+        sys.exit(1)
 
 
 CUSTOM = "Custom prompt…"
 
-Job = tuple[str, str, str, str | None]
+# What Claude is asked to write: (label, file suffix, prompt, model).
+NoteRequest = tuple[str, str, str, str | None]
 
 
-def choose_jobs(prompt: str | None, allow_none: bool) -> list[Job]:
-    """Return (label, file suffix, prompt, model) for each picked Claude job; may be empty."""
+def choose_note_types(prompt: str | None, allow_none: bool) -> list[NoteRequest]:
+    """Return a NoteRequest for each picked Note type; may be empty."""
     if not agent.available():
         return []
-    try:
-        config = prompts.load()
-    except prompts.PromptsError as e:
-        say(str(e), "fg:#f7768e")
-        sys.exit(1)
+    config = load_prompts()
     if prompt:
         return [("Claude", "claude", prompt, config.model)]
-    jobs = {j.name: j for j in config.jobs}
+    note_types = {t.name: t for t in config.note_types}
     picked = answer(questionary.checkbox(
-        "Claude", choices=list(jobs) + [CUSTOM], style=STYLE, qmark="›", pointer="❯",
+        "Claude", choices=list(note_types) + [CUSTOM], style=STYLE, qmark="›", pointer="❯",
         use_jk_keys=False,
         instruction="(space to select, enter to confirm" + (", none to skip)" if allow_none else ")"),
-        validate=lambda xs: allow_none or bool(xs) or "Pick at least one job",
+        validate=lambda xs: allow_none or bool(xs) or "Pick at least one Note type",
     ))
     result = [
-        (jobs[name].file.replace("-", " ").capitalize(), jobs[name].file,
-         jobs[name].prompt, config.model_for(jobs[name]))
+        (note_types[name].key.replace("-", " ").capitalize(), note_types[name].key,
+         note_types[name].prompt, config.model_for(note_types[name]))
         for name in picked if name != CUSTOM
     ]
     if CUSTOM in picked:
@@ -137,8 +153,8 @@ def choose_jobs(prompt: str | None, allow_none: bool) -> list[Job]:
     return result
 
 
-def start_job(note: Path, job: Job, open_result: bool) -> None:
-    label, suffix, text, model = job
+def start_claude(note: Path, request: NoteRequest, open_result: bool) -> None:
+    label, suffix, text, model = request
     out = agent.output_path(note, suffix)
     agent.spawn(note, out, label, text, open_result, model)
     say(f"⠿ Claude is writing {out.name} in the background. You'll get a notification.",
@@ -146,7 +162,7 @@ def start_job(note: Path, job: Job, open_result: bool) -> None:
 
 
 def ask(notes_dir: Path, open_result: bool = True, prompt: str | None = None) -> None:
-    """Run a Claude job on an existing note."""
+    """Have Claude write a Note from an existing note."""
     if not agent.available():
         say("The claude command was not found on PATH.", "fg:#f7768e")
         sys.exit(1)
@@ -155,12 +171,15 @@ def ask(notes_dir: Path, open_result: bool = True, prompt: str | None = None) ->
         say(f"No notes in {notes_dir}.", "fg:#f7768e")
         sys.exit(1)
     note = select("Note", [Choice(n.stem, value=n) for n in notes])
-    for job in choose_jobs(prompt, allow_none=False):
-        start_job(note, job, open_result)
+    for request in choose_note_types(prompt, allow_none=False):
+        start_claude(note, request, open_result)
 
 
 def create(notes_dir: Path, open_note: bool = True, prompt: str | None = None) -> None:
-    item = select_resource()
+    # The reformatted Note type is what create is about; stop before any
+    # Canvas call or menu if the prompts file lacks it.
+    require_note_type(load_prompts(), prompts.REFORMATTED)
+    item = select_source()
     title = clean(item["title"])
 
     name = slugify(answer(questionary.text(
@@ -171,7 +190,7 @@ def create(notes_dir: Path, open_note: bool = True, prompt: str | None = None) -
         f"{path.name} already exists. Overwrite?", default=False, style=STYLE, qmark="›"
     )):
         sys.exit(1)
-    jobs = choose_jobs(prompt, allow_none=True)
+    requests = choose_note_types(prompt, allow_none=True)
 
     body = to_markdown(canvas.item_html(COURSE_ID, item))
     notes_dir.mkdir(parents=True, exist_ok=True)
@@ -180,8 +199,8 @@ def create(notes_dir: Path, open_note: bool = True, prompt: str | None = None) -
 
     if open_note and not obsidian.open_note(path):
         say("Could not open Obsidian (no way to open obsidian:// links found).", "fg:#f7768e")
-    for job in jobs:
-        start_job(path, job, open_note)
+    for request in requests:
+        start_claude(path, request, open_note)
 
 
 def main() -> None:
@@ -189,11 +208,11 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd")
     for name, help_text in (
         ("create", "create a note from a Canvas page or assignment (default)"),
-        ("ask", "run a Claude job on an existing note"),
+        ("ask", "have Claude write a Note from an existing note"),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--no-open", action="store_true", help="don't open results in Obsidian")
-        p.add_argument("--prompt", help="custom Claude prompt (skips the job menu)")
+        p.add_argument("--prompt", help="custom Claude prompt (skips the Note type menu)")
         p.add_argument("--dir", metavar="PATH",
                        help="notes folder (default: NOTES_DIR in .env, else ~/notes/chas)")
     args = parser.parse_args()

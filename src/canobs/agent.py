@@ -1,9 +1,12 @@
-"""Run a Claude Code job on a note in the background.
+"""Have Claude Code write a Note of one Note type in the background.
 
 `spawn()` detaches a worker (`python -m canobs.agent ...`) so the CLI returns
 immediately. The worker runs `claude -p` with no tools, no MCP servers and no
 settings/CLAUDE.md, so the note content is pure input and can't make the agent
 touch or reveal anything; canobs writes the result.
+
+Set `SYNC = True` (tests do) to run the worker in this process and wait for
+it, instead of detaching it. It is not a user-facing option.
 """
 import os
 import shutil
@@ -15,6 +18,7 @@ from . import obsidian, prompts, windows
 
 LOG = Path.home() / ".cache" / "canobs" / "agent.log"
 TIMEOUT = 600
+SYNC = False  # run the worker in-process and synchronously (for tests)
 
 
 def output_path(note: Path, suffix: str) -> Path:
@@ -42,7 +46,10 @@ else:
 
 def spawn(note: Path, out: Path, label: str, prompt: str, open_result: bool,
           model: str | None = None) -> None:
-    """Start the worker detached from this terminal."""
+    """Start the worker detached from this terminal (or run it now if SYNC)."""
+    if SYNC:
+        _run(note, out, label, prompt, open_result, model)
+        return
     LOG.parent.mkdir(parents=True, exist_ok=True)
     log = open(LOG, "a", encoding="utf-8")
     subprocess.Popen(
@@ -101,6 +108,12 @@ def _notify(summary: str, body: str, urgency: str = "normal") -> None:
         subprocess.run(["notify-send", "-a", "canobs", "-u", urgency, summary, body])
 
 
+def _claude_env() -> dict[str, str]:
+    """This environment minus CLAUDECODE, so claude runs even when canobs was
+    launched from inside Claude Code."""
+    return {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+
+
 def _run(note: Path, out: Path, label: str, prompt: str, open_result: bool,
          model: str | None) -> None:
     try:
@@ -120,7 +133,7 @@ def _run(note: Path, out: Path, label: str, prompt: str, open_result: bool,
              "--no-session-persistence",
              "--system-prompt", system],
             input=message, capture_output=True, text=True, encoding="utf-8",
-            timeout=TIMEOUT, cwd=note.parent, **_NO_WINDOW,
+            timeout=TIMEOUT, cwd=note.parent, env=_claude_env(), **_NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
         _notify("canobs: Claude timed out", note.stem, "critical")
@@ -141,5 +154,4 @@ def _run(note: Path, out: Path, label: str, prompt: str, open_result: bool,
 
 if __name__ == "__main__":
     note, out, label, prompt, open_flag, model = sys.argv[1:7]
-    os.environ.pop("CLAUDECODE", None)  # allow running when canobs is launched from Claude Code
     _run(Path(note), Path(out), label, prompt, open_flag == "1", model or None)

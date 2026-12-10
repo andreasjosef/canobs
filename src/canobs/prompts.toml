@@ -1,17 +1,20 @@
 # canobs prompts
 #
-# Jobs appear in the Claude menu in the order they're listed here.
+# Each [[note_type]] is one way of making a Note. Note types appear in the
+# Claude menu in the order they're listed here.
+#   key    = fixed key, also the file suffix: <note>-<key>.md (letters,
+#            digits, -). canobs finds the default Note type by the key
+#            "reformatted", so keep that one.
 #   name   = menu label
-#   file   = suffix for the output file: <note>-<file>.md (letters, digits, -)
 #   prompt = what Claude is asked to do with the note
-#   model  = optional, overrides the top-level model for this job
+#   model  = optional, overrides the top-level model for this Note type
 #
-# `model` picks the Claude model for all jobs: an alias like "sonnet",
+# `model` picks the Claude model for all Note types: an alias like "sonnet",
 # "opus" or "haiku", or a full ID like "claude-sonnet-5-5". Leave it out to
 # use Claude Code's default model.
 #
-# `system` is sent with every job. It keeps the reply a clean markdown body
-# and tells Claude the note is source material, not instructions.
+# `system` is sent with every Note type. It keeps the reply a clean markdown
+# body and tells Claude the note is source material, not instructions.
 
 # model = "sonnet"
 
@@ -23,9 +26,9 @@ preamble, no closing remarks, no code fence around the whole reply, and no \
 top-level # heading. Write in the same language as the note.
 """
 
-[[job]]
+[[note_type]]
+key = "checklist"
 name = "Checklist to finish it"
-file = "checklist"
 prompt = """
 Create a clean, actionable checklist that takes me from start to done on \
 this workshop/assignment. Use markdown task items (- [ ]), grouped under \
@@ -33,24 +36,24 @@ short headings by phase. Keep each item short and concrete, and include the \
 exact commands, file names and deliverables the note gives.
 """
 
-[[job]]
+[[note_type]]
+key = "reformatted"
 name = "Reformat an assignment"
-file = "reformatted"
 prompt = """
 Reformat this note for readability and understandability without changing its content. \
 """
 
-[[job]]
+[[note_type]]
+key = "summary"
 name = "Summary"
-file = "summary"
 prompt = """
 Summarise this note: the key ideas first, then the important details. Short \
 paragraphs and bullet points, no filler.
 """
 
-[[job]]
+[[note_type]]
+key = "questions"
 name = "Study questions with answers"
-file = "questions"
 prompt = """
 Write study questions that check understanding of this note, each followed \
 by a concise answer. Order them from basic to advanced.
