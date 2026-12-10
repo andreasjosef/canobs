@@ -1,21 +1,22 @@
 """Have Claude Code write a Note from a Source in the background.
 
 `spawn()` detaches a worker (`python -m canobs.agent ...`) so the CLI returns
-immediately. The worker's input is a Source, not a note file: the Source's
-markdown reaches it in a temporary file outside the notes folder, which it
-deletes once read. It runs `claude -p` with no tools, no MCP servers and no
+immediately. The worker's input is a Source, not a note file: the job (the
+Source, the Note type's prompt and model, the Note's path) reaches it as JSON
+in a temporary file outside the notes folder, which it deletes once read. It runs `claude -p` with no tools, no MCP servers and no
 settings/CLAUDE.md, so the Source is pure input and can't make the agent
 touch or reveal anything. canobs, not Claude, writes the Note.
 
 Set `SYNC = True` (tests do) to run the worker in this process and wait for
 it, instead of detaching it. It is not a user-facing option.
 """
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import obsidian, prompts, windows
@@ -52,24 +53,29 @@ else:
     _NO_WINDOW = {}
 
 
-def spawn(source: Source, out: Path, prompt: str, open_note: bool,
-          model: str | None = None) -> None:
-    """Have the worker write `source`'s Note to `out`, detached from this
-    terminal (or now, in this process, if SYNC)."""
-    fd, tmp = tempfile.mkstemp(prefix="canobs-source-", suffix=".md")
+def spawn(source: Source, note_type: prompts.NoteType, note_path: Path,
+          open_note: bool) -> None:
+    """Have the worker write `source`'s Note of `note_type` to `note_path`,
+    detached from this terminal (or now, in this process, if SYNC)."""
+    job = {"source": asdict(source), "prompt": note_type.prompt, "model": note_type.model,
+           "note_path": str(note_path), "open_note": open_note}
+    fd, tmp = tempfile.mkstemp(prefix="canobs-job-", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(source.markdown)
-    args = [tmp, source.title, source.url, str(out), prompt, "1" if open_note else "0", model or ""]
+        json.dump(job, f)
     if SYNC:
-        _work(args)
+        _work(tmp)
         return
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    log = open(LOG, "a", encoding="utf-8")
-    subprocess.Popen(
-        [sys.executable, "-m", "canobs.agent", *args],
-        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-        **_DETACH,
-    )
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOG, "a", encoding="utf-8") as log:
+            subprocess.Popen(
+                [sys.executable, "-m", "canobs.agent", tmp],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                **_DETACH,
+            )
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 # A toast via Windows PowerShell's WinRT API. Shown under PowerShell's app ID,
@@ -118,18 +124,19 @@ def _claude_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
 
 
-def _work(args: list[str]) -> None:
-    """The worker's entry point: read the Source from its temp file, delete
-    that file, then write the Note."""
-    tmp, title, url, out, prompt, open_flag, model = args
+def _work(tmp: str) -> None:
+    """The worker's entry point: read the job from its temp file, delete that
+    file, then write the Note."""
     try:
-        markdown = Path(tmp).read_text(encoding="utf-8")
+        job = json.loads(Path(tmp).read_text(encoding="utf-8"))
     finally:
         Path(tmp).unlink(missing_ok=True)
-    _run(Source(markdown, title, url), Path(out), prompt, open_flag == "1", model or None)
+    _run(Source(**job["source"]), job["prompt"], job["model"], Path(job["note_path"]),
+         job["open_note"])
 
 
-def _run(source: Source, out: Path, prompt: str, open_note: bool, model: str | None) -> None:
+def _run(source: Source, prompt: str, model: str | None, note_path: Path,
+         open_note: bool) -> None:
     try:
         system = prompts.load().system
     except prompts.PromptsError as e:
@@ -151,29 +158,29 @@ def _run(source: Source, out: Path, prompt: str, open_note: bool, model: str | N
             timeout=TIMEOUT, cwd=tempfile.gettempdir(), env=_claude_env(), **_NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
-        print(f"claude timed out after {TIMEOUT}s for {out}", file=sys.stderr)
-        _notify("canobs: Claude timed out", out.name, "critical")
+        print(f"claude timed out after {TIMEOUT}s for {note_path}", file=sys.stderr)
+        _notify("canobs: Claude timed out", note_path.name, "critical")
         return
 
     body = r.stdout.strip()
     if r.returncode != 0 or not body:
-        print(f"claude failed ({r.returncode}) for {out}:\n{r.stderr}", file=sys.stderr)
-        _notify("canobs: Claude failed", f"{out.name}\nSee {LOG}", "critical")
+        print(f"claude failed ({r.returncode}) for {note_path}:\n{r.stderr}", file=sys.stderr)
+        _notify("canobs: Claude failed", f"{note_path.name}\nSee {LOG}", "critical")
         return
 
     # A parallel run may have written this Note while Claude was working;
     # open with "x" so it is never overwritten.
-    out.parent.mkdir(parents=True, exist_ok=True)
+    note_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with open(out, "x", encoding="utf-8") as f:
+        with open(note_path, "x", encoding="utf-8") as f:
             f.write(f"# {source.title}\n\n_Source: {source.url}_\n\n{body}\n")
     except FileExistsError:
-        print(f"{out} appeared while Claude was writing it; left it as it is", file=sys.stderr)
+        print(f"{note_path} appeared while Claude was writing it; left it as it is", file=sys.stderr)
         return
-    _notify("Note ready", out.name)
+    _notify("Note ready", note_path.name)
     if open_note:
-        obsidian.open_note(out, focus=False, new_tab=True)
+        obsidian.open_note(note_path, focus=False, new_tab=True)
 
 
 if __name__ == "__main__":
-    _work(sys.argv[1:8])
+    _work(sys.argv[1])

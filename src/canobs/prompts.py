@@ -12,19 +12,16 @@ REFORMATTED = "reformatted"  # key of the default Note type
 @dataclass
 class NoteType:
     key: str  # fixed key; create uses REFORMATTED
-    name: str
     prompt: str
-    model: str | None = None  # overrides Prompts.model for this Note type
+    # The Note type's own model, else the file's top-level model; None means
+    # Claude Code's default model.
+    model: str | None = None
 
 
 @dataclass
 class Prompts:
     system: str
     note_types: list[NoteType]
-    model: str | None = None  # None = Claude Code's default model
-
-    def model_for(self, note_type: NoteType | None) -> str | None:
-        return (note_type.model if note_type else None) or self.model
 
     def note_type(self, key: str) -> NoteType:
         """The Note type with this key; PromptsError if the prompts file lacks it."""
@@ -49,6 +46,7 @@ def load() -> Prompts:
     if not system:
         raise PromptsError(f"{PROMPTS_FILE}: 'system' is missing or empty")
 
+    default_model = _model(data.get("model"), "model")
     note_types: list[NoteType] = []
     for i, raw in enumerate(data.get("note_type", []), 1):
         missing = [k for k in ("key", "name", "prompt") if not str(raw.get(k, "")).strip()]
@@ -61,10 +59,10 @@ def load() -> Prompts:
         if any(t.key == raw["key"] for t in note_types):
             raise PromptsError(f"{PROMPTS_FILE}: two Note types have the key '{raw['key']}'")
         note_types.append(NoteType(
-            raw["key"], raw["name"].strip(), raw["prompt"].strip(),
-            _model(raw.get("model"), f"Note type '{raw['name']}'"),
+            raw["key"], raw["prompt"].strip(),
+            _model(raw.get("model"), f"Note type '{raw['name']}'") or default_model,
         ))
-    return Prompts(system, note_types, _model(data.get("model"), "model"))
+    return Prompts(system, note_types)
 
 
 def _model(value, where: str) -> str | None:

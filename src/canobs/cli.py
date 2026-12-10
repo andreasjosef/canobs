@@ -3,6 +3,7 @@ import re
 import sys
 import unicodedata
 from pathlib import Path
+from typing import NoReturn
 
 import questionary
 from questionary import Choice, Separator, Style
@@ -14,16 +15,24 @@ COURSE_ID = 585
 
 SOURCE_TYPES = ("Page", "Assignment")  # the Module item types a Note can be made from
 
+# Colours (Tokyo Night)
+BLUE = "fg:#7aa2f7"
+GREEN = "fg:#9ece6a"
+PURPLE = "fg:#bb9af7"
+YELLOW = "fg:#e0af68"
+RED = "fg:#f7768e"
+GREY = "fg:#565f89"
+
 STYLE = Style([
-    ("qmark", "fg:#7aa2f7 bold"),
+    ("qmark", f"{BLUE} bold"),
     ("question", "bold"),
-    ("answer", "fg:#9ece6a bold"),
-    ("pointer", "fg:#bb9af7 bold"),
-    ("highlighted", "fg:#bb9af7 bold"),
-    ("separator", "fg:#e0af68"),
-    ("instruction", "fg:#565f89 italic"),
-    ("search_success", "fg:#9ece6a"),
-    ("search_none", "fg:#f7768e"),
+    ("answer", f"{GREEN} bold"),
+    ("pointer", f"{PURPLE} bold"),
+    ("highlighted", f"{PURPLE} bold"),
+    ("separator", YELLOW),
+    ("instruction", f"{GREY} italic"),
+    ("search_success", GREEN),
+    ("search_none", RED),
     ("text", ""),
 ])
 
@@ -49,8 +58,14 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
 
 
-def say(text: str, style: str = "fg:#565f89 italic") -> None:
+def say(text: str, style: str = f"{GREY} italic") -> None:
     questionary.print(text, style=style)
+
+
+def fail(msg: str) -> NoReturn:
+    """Print `msg` as one red line and exit with status 1."""
+    say(msg, f"{RED} bold")
+    sys.exit(1)
 
 
 def answer(question: questionary.Question):
@@ -74,22 +89,22 @@ def select(message: str, choices: list):
     ))
 
 
-def source_title(item: dict) -> str:
+def source_title(source: dict) -> str:
     """A Source's cleaned title, or its raw title if cleaning leaves nothing."""
-    return clean(item["title"]) or item["title"].strip()
+    return clean(source["title"]) or source["title"].strip()
 
 
-def source_choices(items: list) -> list:
+def source_choices(module_items: list) -> list:
     """Sources (Pages/Assignments), grouped under the SubHeader they sit beneath."""
     choices, header = [], None
-    for item in items:
-        if item["type"] == "SubHeader":
-            header = clean(item["title"])
-        elif item["type"] in SOURCE_TYPES:
+    for module_item in module_items:
+        if module_item["type"] == "SubHeader":
+            header = clean(module_item["title"])
+        elif module_item["type"] in SOURCE_TYPES:
             if header:
                 choices.append(Separator(f"── {header}"))
                 header = None
-            choices.append(Choice(source_title(item), value=item))
+            choices.append(Choice(source_title(module_item), value=module_item))
     return choices
 
 
@@ -117,11 +132,10 @@ def select_sources() -> list[dict]:
     say("Fetching module items…")
     choices = source_choices(canvas.module_items(COURSE_ID, mod["id"]))
     if not choices:
-        say("No pages or assignments in that module.", "fg:#f7768e")
-        sys.exit(1)
+        fail("No Sources (Pages or Assignments) in that module.")
     picked = checkbox("Sources", choices, "Select at least one Source with Space.")
     order = [c.value["id"] for c in choices if not isinstance(c, Separator)]
-    return sorted(picked, key=lambda item: order.index(item["id"]))
+    return sorted(picked, key=lambda source: order.index(source["id"]))
 
 
 def load_prompts() -> prompts.Prompts:
@@ -129,33 +143,29 @@ def load_prompts() -> prompts.Prompts:
     try:
         return prompts.load()
     except prompts.PromptsError as e:
-        say(str(e), "fg:#f7768e")
-        sys.exit(1)
+        fail(str(e))
 
 
-def require_note_type(config: prompts.Prompts, key: str) -> prompts.NoteType:
+def require_note_type(loaded: prompts.Prompts, key: str) -> prompts.NoteType:
     """The Note type with this key; a missing one stops canobs with a red
     message naming the prompts file."""
     try:
-        return config.note_type(key)
+        return loaded.note_type(key)
     except prompts.PromptsError as e:
-        say(str(e), "fg:#f7768e")
-        sys.exit(1)
+        fail(str(e))
 
 
 def require_claude() -> None:
     """Stop with a red message if Claude Code isn't installed."""
     if not agent.available():
-        say("✗ canobs needs Claude Code, and the claude command was not found on PATH. "
-            "Install it from https://claude.com/claude-code and sign in, then run canobs again.",
-            "fg:#f7768e bold")
-        sys.exit(1)
+        fail("✗ canobs needs Claude Code, and the claude command was not found on PATH. "
+             "Install it from https://claude.com/claude-code and sign in, then run canobs again.")
 
 
-def note_path(notes_dir: Path, item: dict) -> Path:
+def note_path(notes_dir: Path, source: dict) -> Path:
     """Where the Note made from this Source goes: named after the Source, or
     after its Module item id if the title gives no filename (only emoji, say)."""
-    name = slugify(clean(item["title"])) or f"item-{item['id']}"
+    name = slugify(source_title(source)) or f"item-{source['id']}"
     return notes_dir / f"{name}.md"
 
 
@@ -166,37 +176,34 @@ def create(notes_dir: Path, open_note: bool = True) -> None:
     # Stop before any menu or Canvas call if Claude Code or the reformatted
     # Note type is missing.
     require_claude()
-    settings = load_prompts()
-    note_type = require_note_type(settings, prompts.REFORMATTED)
+    note_type = require_note_type(load_prompts(), prompts.REFORMATTED)
 
     taken: set[Path] = set()  # Note paths claimed earlier in this run
-    for item in select_sources():
-        path = note_path(notes_dir, item)
+    for source in select_sources():
+        path = note_path(notes_dir, source)
         # Checked first: Claude may not have written the earlier Note yet.
         if path in taken:
-            say(f"↷ Skipped {path.name}: an earlier Source in this run has that name.",
-                "fg:#e0af68")
+            say(f"↷ Skipped {path.name}: an earlier Source in this run has that name.", YELLOW)
             continue
         if path.exists():
-            say(f"↷ Skipped {path.name}: that Note already exists.", "fg:#e0af68")
+            say(f"↷ Skipped {path.name}: that Note already exists.", YELLOW)
             continue
 
-        title = source_title(item)
-        markdown = to_markdown(canvas.item_html(COURSE_ID, item))
-        agent.spawn(agent.Source(markdown, title, item["html_url"]), path,
-                    note_type.prompt, open_note, settings.model_for(note_type))
+        markdown = to_markdown(canvas.item_html(COURSE_ID, source))
+        agent.spawn(agent.Source(markdown, source_title(source), source["html_url"]),
+                    note_type, path, open_note)
         taken.add(path)
         say(f"⠿ Claude is writing {path.name} in the background. You'll get a notification.",
-            "fg:#7aa2f7")
+            BLUE)
 
     if not taken:
-        say("Nothing to do: every picked Source was skipped.", "fg:#e0af68")
+        say("Nothing to do: every picked Source was skipped.", YELLOW)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="canobs", description="Canvas Sources to Obsidian Notes.")
     sub = parser.add_subparsers(dest="cmd")
-    p = sub.add_parser("create", help="turn Canvas pages and assignments into Notes (default)")
+    p = sub.add_parser("create", help="turn Sources (Canvas Pages and Assignments) into Notes (default)")
     p.add_argument("--no-open", action="store_true", help="don't open Notes in Obsidian")
     p.add_argument("--dir", metavar="PATH",
                    help="notes folder (default: NOTES_DIR in .env, else ~/notes/chas)")
@@ -207,5 +214,4 @@ def main() -> None:
     try:
         create(notes_dir, open_note=open_note)
     except canvas.CanvasError as e:
-        say(f"✗ {e}", "fg:#f7768e bold")
-        sys.exit(1)
+        fail(f"✗ {e}")
