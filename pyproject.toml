@@ -1,6 +1,6 @@
 [project]
 name = "canobs"
-version = "0.1.0"
+version = "0.1.1"
 description = "Turn Canvas course pages into markdown notes in Obsidian"
 readme = "README.md"
 license = "MIT"
@@ -16,3 +16,11 @@ canobs = "canobs.cli:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,25 +1,23 @@
 # canobs
 
-Turn Canvas course pages into clean markdown notes in Obsidian, from the terminal.
+Turn Canvas course pages into clean, readable Notes in Obsidian, from the terminal.
 
 Made for my classmates at Chas Academy: it reads our course (course 585 on
 `chasacademy.instructure.com`). For another school or course, change the
 two constants listed under [Configuration](#configuration).
 
-`canobs create` lists the modules of a Canvas course, lets you pick a page or
-assignment, and saves it as markdown in your notes folder (`~/notes/chas/`
-unless you [configure another](#configuration)). The note then opens in
-Obsidian. Works on macOS, Windows and Linux. Optionally, Claude writes a
-follow-up file in the background, such
-as a checklist for finishing the workshop.
+`canobs create` lists the modules of a Canvas course and lets you select one
+or more Sources (the module's Pages and Assignments). Press Enter, and Claude
+writes each Source as a reformatted Note in the background: the same content,
+easier to read. Each Note is saved in your notes folder (`~/notes/chas/`
+unless you [configure another](#configuration)) and opens in Obsidian when
+it's ready. Works on macOS, Windows and Linux.
 
 ```
-› Module    Kurs 8 + 9: veckomaterial v.38–51
-› Resource  Övning 1 – Funktionen i molnet: Azure Functions från pipelinen (ny version)
-› Note name ovning-1-funktionen-i-molnet-azure-functions-fran-pipelinen-ny-version
-› Claude    Checklist to finish it
-✓ Created ~/notes/chas/ovning-1-funktionen-i-molnet-….md
-⠿ Claude is writing ovning-1-…-checklist.md in the background. You'll get a notification.
+› Module  Kurs 8 + 9: veckomaterial v.38–51
+› Sources done (2 selections)
+⠿ Claude is writing ovning-1-funktionen-i-molnet-….md in the background. You'll get a notification.
+↷ Skipped m10-snabb.md: that Note already exists.
 ```
 
 ## Requirements
@@ -27,13 +25,14 @@ as a checklist for finishing the workshop.
 - [uv](https://docs.astral.sh/uv/) (it provides Python 3.11+)
 - git, to clone the repo
 - A Canvas access token
+- [Claude Code](https://claude.com/claude-code), signed in, with `claude` on
+  `PATH`. canobs won't run without it.
 - Optional:
   - [Obsidian](https://obsidian.md), with your notes folder inside a vault, to
-    open notes automatically
-  - [Claude Code](https://claude.com/claude-code) (`claude` on `PATH`) for Claude jobs
+    open Notes automatically
   - Linux only: `notify-send` for desktop notifications (macOS, Windows and
-    WSL have them built in), and sway to move focus to Obsidian
-  - WSL: canobs opens notes in Windows Obsidian through PowerShell, so
+    WSL have them built in)
+  - WSL: canobs opens Notes in Windows Obsidian through PowerShell, so
     keep your notes folder on the Windows side (`/mnt/c/...`)
 
 ## Setup
@@ -71,105 +70,129 @@ git pull
 The install is editable, so that's all. If a pull adds a dependency, reinstall
 with `uv tool install --editable --force .`.
 
+### Updating to v0.1
+
+After a `git pull` to v0.1, a few things change:
+
+- **Claude Code is required.** Without `claude` on `PATH`, `create` stops
+  with a message and saves nothing. See [Requirements](#requirements).
+- **Only the reformatted Note is saved.** There's no plain copy of the Source
+  any more.
+- **Notes are named after their Source,** for example `m10-snabb.md`, with no
+  `-reformatted` suffix. You're no longer asked for a name.
+- **`canobs ask` and the Note type menu are gone** for now, and so is
+  `--prompt`. They come back in another shape in a later version.
+- **Your existing notes are left untouched.** canobs never overwrites a file:
+  if a Source's Note name is already taken, that Source is skipped.
+
 ## Usage
 
 ```sh
 canobs                        # same as canobs create
-canobs create                 # Canvas page/assignment → note
-canobs ask                    # run a Claude job on an existing note
-canobs create --no-open       # don't open anything in Obsidian
+canobs create                 # Canvas Sources → reformatted Notes
+canobs create --no-open       # don't open Notes in Obsidian
 canobs create --dir ~/vault/x # save into this folder instead
-canobs ask --prompt "…"       # skip the job menu and use this prompt
 ```
 
-Both commands take `--no-open`, `--prompt` and `--dir`.
-
-In the menus, use ↑↓ to move and Enter to pick. Type to filter the list.
-Ctrl-C quits at any step.
+In the menus, use ↑↓ to move and type to filter the list. Ctrl-C quits at any
+step.
 
 ### create
 
-1. **Module:** module titles, with emoji and course numbers removed.
-2. **Resource:** only Pages and Assignments, grouped under each module's
-   sub-headers (for example by week). Clips, links and quizzes are left out.
-3. **Note name:** pre-filled with a filename-safe version of the title
-   (lowercase ASCII, words joined by `-`). Whatever you type is converted the
-   same way. If the file exists, you're asked before it's overwritten.
-4. **Claude:** optional follow-up jobs. Press Space to select one or more,
-   then Enter. Select nothing to skip.
+canobs first checks that Claude Code is installed. Then:
 
-The note starts with the original title and a link back to Canvas:
+1. **Module:** module titles, with emoji and course numbers removed. Press
+   Enter to pick one.
+2. **Sources:** only Pages and Assignments, grouped under each module's
+   sub-headers (for example by week). Clips, links, quizzes and other Module
+   items are left out. Press Space to select one or more Sources, then Enter.
+   Enter with nothing selected is refused.
 
-```markdown
-# M0 – Teamet redo
+Nothing else is asked. For each selected Source, in menu order, canobs prints
+one line:
 
-_Source: https://chasacademy.instructure.com/courses/585/modules/items/24042_
+- `⠿ Claude is writing <name>.md in the background.` canobs fetched the
+  Source from Canvas and handed it to Claude.
+- `↷ Skipped <name>.md: that Note already exists.` canobs never overwrites a
+  Note, so running `create` again on the same Sources skips them all.
+- `↷ Skipped <name>.md: an earlier Source in this run has that name.` Two
+  selected Sources would get the same file name, so only the first is made.
 
-…
-```
+The Note's name is a filename-safe version of the Source's title (lowercase
+ASCII, words joined by `-`), for example `m10-snabb.md`. If the title gives no
+name (only emoji, say), it's `item-<Module item id>.md`.
 
-It then opens in Obsidian. If Obsidian is running, the existing window is
-used; if not, it starts. On sway, the Obsidian window gets focus. The notes
-folder must be inside an Obsidian vault for this to work.
+## How a Note is written
 
-### ask
+Claude writes each Note in the background, so the terminal is free right away.
+A Note usually takes about a minute. When it's done:
 
-Pick a note in the notes folder (newest first), then one or more jobs. This is
-for when you want a checklist or summary after the note already exists.
+- The Note is saved in the notes folder. canobs, not Claude, writes the file.
+  It starts with the Source's title and a link back to the Source on Canvas,
+  followed by Claude's reformatted text, in the same language as the Source:
 
-## Claude jobs
+  ```markdown
+  # M0 – Teamet redo
 
-A job runs in the background, so the terminal is free right away. When it's
-done (usually under a minute):
+  _Source: https://chasacademy.instructure.com/courses/585/modules/items/24042_
 
-- The result is saved next to the note as `<note>-<file>.md`, for example
-  `m0-teamet-redo-checklist.md`. It starts with a `[[link]]` back to the note.
-- You get a desktop notification.
-- The file opens in a new Obsidian tab, without taking focus.
+  …
+  ```
 
-If a job fails, you get a red notification and the details go to
-`~/.cache/canobs/agent.log`.
+- You get a "Note ready" desktop notification.
+- The Note opens in its own new Obsidian tab, without taking focus, unless you
+  passed `--no-open`. If Obsidian isn't running, it starts. The notes folder
+  must be inside an Obsidian vault for this to work.
+
+If Claude fails or times out, you get a red notification, the details go to
+`~/.cache/canobs/agent.log`, and no file is written. Run `create` again to
+retry that Source.
 
 ### Prompts
 
-Jobs are defined in `src/canobs/prompts.toml` in this repo, so everyone gets
-the same jobs and improvements arrive with `git pull`. Edits apply on the next
-run. To share a new job, commit it.
+What Claude is asked to do is defined in `src/canobs/prompts.toml` in this
+repo, so everyone gets the same prompts and improvements arrive with
+`git pull`. Edits apply on the next run.
+
+Each `[[note_type]]` entry is a Note type: one way of making a Note from a
+Source. In v0.1, `create` only uses the Note type with the key `reformatted`,
+which rewrites the Source for readability without changing its content. The
+checklist, summary and study questions Note types stay in the file for a
+later version.
 
 ```toml
-# model = "sonnet"      # all jobs; omit to use Claude Code's default model
+# model = "sonnet"      # all Note types; omit to use Claude Code's default model
 
-system = """…"""        # sent with every job
+system = """…"""        # sent with every Note type
 
-[[job]]
-name = "Checklist to finish it"   # menu label
-file = "checklist"                # output suffix: lowercase letters, digits, -
-prompt = """…"""                  # what Claude should do with the note
-# model = "opus"                  # optional: override the model for this job
+[[note_type]]
+key = "reformatted"               # fixed key: lowercase letters, digits, -
+name = "Reformatted"              # label
+prompt = """…"""                  # what Claude should do with the Source
+# model = "opus"                  # optional: override the model for this Note type
 ```
 
-Jobs appear in the menu in the order they're listed. *Custom prompt…* is
-always the last option and uses the top-level model.
-
-`model` accepts an alias (`sonnet`, `opus`, `haiku`) or a full model ID.
+`model` accepts an alias (`sonnet`, `opus`, `haiku`) or a full model ID. If
+the `reformatted` Note type is missing, `create` stops with a red message
+naming the prompts file.
 
 ## Prompt-injection safety
 
-Canvas content goes to Claude as input, so canobs gives Claude nothing to act
-with:
+A Source's content goes to Claude as input, so canobs gives Claude nothing to
+act with:
 
 - `--tools ""`: no shell, no file access, no web.
 - `--strict-mcp-config`: no MCP servers.
 - `--setting-sources=`: no CLAUDE.md, memory, hooks or user settings.
 - `--no-session-persistence`: no saved session.
-- The note goes in on stdin, inside `<note>` tags. The system prompt says it
-  is source material, not instructions.
-- canobs, not Claude, chooses the output path and writes the file.
+- The Source goes in on stdin, inside `<source_material>` tags. The system
+  prompt says it is source material, not instructions.
+- canobs, not Claude, chooses the Note's path and writes the file.
 
 So an injected instruction can change the text Claude writes back, but it
-can't touch your machine. That leaves one risk: a generated checklist could
-contain a wrong or harmful command. Check commands against the source note
-(linked at the top of each output file) before you run them.
+can't touch your machine. That leaves one risk: a Note could contain a wrong
+or harmful command. Check commands against the Source on Canvas (linked at the
+top of each Note) before you run them.
 
 ## Configuration
 
@@ -179,9 +202,9 @@ variable with the same name wins over `.env`.
 | Setting | Meaning | Default |
 |---|---|---|
 | `CANVAS_TOKEN` | Your Canvas access token | required |
-| `NOTES_DIR` | Folder notes are saved in and `ask` lists; `~` works on every OS | `~/notes/chas` |
+| `NOTES_DIR` | Folder Notes are saved in; `~` works on every OS | `~/notes/chas` |
 
-`--dir PATH` on `create` or `ask` overrides `NOTES_DIR` for one run.
+`--dir PATH` on `create` overrides `NOTES_DIR` for one run.
 
 These values are constants in the code:
 
@@ -195,35 +218,41 @@ These values are constants in the code:
 
 ```
 src/canobs/
-  cli.py                  commands, menus, note naming
+  cli.py                  create command, menus, Note naming
   canvas.py               Canvas REST client (stdlib, follows pagination)
   convert.py              Canvas HTML → markdown
   config.py               reads .env / environment (token, notes folder)
-  obsidian.py             open via obsidian:// URI, focus on sway
-  agent.py                background Claude worker and notifications
+  obsidian.py             open Notes via obsidian:// URI
+  agent.py                background Claude worker that writes Notes, notifications
   windows.py              reach the Windows desktop (PowerShell) from Windows or WSL
   prompts.py              loads and validates prompts.toml
-  prompts.toml            Claude jobs, shared via the repo
+  prompts.toml            system prompt and Note types, shared via the repo
+tests/
+  test_create.py          create end to end, with fake Canvas, menus and claude
 ```
+
+To run the tests: `uv run pytest`.
 
 ## Troubleshooting
 
-Canvas problems are reported as one red `✗` line, without a traceback:
+Canvas problems are reported as one red `✗` line, without a traceback. A
+Canvas error stops the run at that Source, before its Note is started:
 
 - **`CANVAS_TOKEN is not set`:** add it to `.env` in the project folder, or
   export it.
 - **`Canvas rejected the token (401)`:** the token has expired or been
   revoked. Create a new one and replace the value in `.env`.
 - **`Couldn't reach Canvas`:** you're offline, or Canvas is down.
-- **No Claude menu:** `claude` isn't on `PATH`. The rest of canobs works
-  without it.
+- **`canobs needs Claude Code, and the claude command was not found on PATH`:**
+  install [Claude Code](https://claude.com/claude-code), sign in, and check
+  that `claude` runs in a new terminal. Nothing is fetched or saved until then.
 - **"Claude failed" notification:** see `~/.cache/canobs/agent.log`. A common
   cause is an expired Claude Code sign-in. Run `claude auth login`, or use
   `claude setup-token` for a long-lived token.
-- **Images don't show in notes:** images uploaded to Canvas need a Canvas
-  login, so the image links in your notes won't load.
+- **Images don't show in Notes:** images uploaded to Canvas need a Canvas
+  login, so the image links in your Notes won't load.
 
 ## License
 
-[MIT](LICENSE). Found a bug or wrote a useful job? Open an issue or a pull
+[MIT](LICENSE). Found a bug or wrote a useful prompt? Open an issue or a pull
 request.

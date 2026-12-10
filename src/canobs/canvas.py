@@ -35,7 +35,7 @@ def _request(url: str):
             ) from None
         if e.code == 403:
             raise CanvasError(
-                "Canvas refused access (403): your account can't see this course or resource."
+                "Canvas refused access (403): your account can't see this course or Module item."
             ) from None
         if e.code == 404:
             raise CanvasError(f"Not found on Canvas (404): {url.split('?')[0]}") from None
@@ -74,7 +74,7 @@ def get_one(path: str) -> dict:
 
 
 def item_html(course_id: int, item: dict) -> str:
-    """Return the HTML body of a Page or Assignment module item."""
+    """Return the HTML body of a Source (a Page or Assignment Module item)."""
     if item["type"] == "Page":
         return get_one(f"/courses/{course_id}/pages/{item['page_url']}").get("body") or ""
     if item["type"] == "Assignment":
